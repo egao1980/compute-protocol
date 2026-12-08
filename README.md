@@ -31,7 +31,13 @@ There is **no in-process CL sandbox**. Untrusted Lisp runs in a container image 
   (capability-protocol:run-command cap '("echo" "hi")))
 ```
 
-`process-protocol:run` is used when `*process-backend*` is bound; otherwise UIOP. `process-protocol` is a soft dependency (not in `:depends-on`).
+**0.5.0:** the native backend runs every command through `process-protocol:run`: the bound `*process-backend*`, else a `process-backend-uiop` backend.
+- The child leads its own process group (a job object on Windows) where the backend supports it, so a wall-clock timeout kills the whole tree; grandchildren do not outlive the run (#12).
+- stdout / stderr are read while the child runs: 1 MiB of output under a timeout no longer stalls.
+- `:env` is added to the inherited environment (`:env-mode :merge`, the default). `:env-mode :replace` gives the child `:env` only. A `NIL` value unsets. Confining backends build the environment from the confinement's `:env-mode`.
+- `make-private-tmp` / `delete-private-tmp` are exported for confining backends (#11).
+- Model backend: a dangling symlink is decided on its target (SBCL; other Lisps keep the missing tail as written), and paths compare ignoring case on a case-insensitive volume (#3).
+- Confinement suite 0.4.0: laws `:dangling-symlink-escape`, `:secret-read-other-case` and `:stdout-captured` (#7).
 
 ## Confinement (0.3.0, R4d)
 

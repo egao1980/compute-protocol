@@ -310,21 +310,52 @@ not exist or cannot be examined."
            ((uiop:file-exists-p p)
             (%ns (truename p)))))))
 
+(defparameter *max-link-hops* 40
+  "Dangling symlinks PHYSICAL-PATH follows before it takes the rest as written.")
+
+(defun %dangling-link-target (ns)
+  "The target (as stored) of NS when NS is a symlink whose target does not exist (or
+a loop), else NIL. (SBCL's TRUENAME gives such a link back unresolved.)"
+  #+(and sbcl (not win32))
+  (handler-case
+      (when (and (sb-posix:s-islnk (sb-posix:stat-mode (sb-posix:lstat ns)))
+                 (handler-case (progn (sb-posix:stat ns) nil)
+                   (sb-posix:syscall-error () t)))
+        (sb-posix:readlink ns))
+    (sb-posix:syscall-error () nil))
+  #-(and sbcl (not win32))
+  (progn ns nil))
+
 (defun %physical-unix (ns)
   (let* ((ns (if (and (plusp (length ns)) (char= #\/ (char ns 0)))
                  ns
                  (%join-ns (%ns (uiop:getcwd)) ns)))
-         (acc (or (%existing-physical "/") "/"))
+         (root (or (%existing-physical "/") "/"))
+         (acc root)
+         (parts (rest (uiop:split-string ns :separator "/")))
+         (hops 0)
          (tail '())
          (last-part nil))
-    (dolist (part (rest (uiop:split-string ns :separator "/")))
-      (setf last-part part)
-      (cond ((or (string= part "") (string= part ".")))
-            ((string= part "..")
-             (if tail (pop tail) (setf acc (%parent-ns acc))))
-            (tail (push part tail))
-            (t (let ((next (%existing-physical (%join-ns acc part))))
-                 (if next (setf acc next) (push part tail))))))
+    (loop while parts
+          do (let ((part (pop parts)))
+               (setf last-part part)
+               (cond ((or (string= part "") (string= part ".")))
+                     ((string= part "..")
+                      (if tail (pop tail) (setf acc (%parent-ns acc))))
+                     (tail (push part tail))
+                     (t (let* ((here (%join-ns acc part))
+                               (link (and (< hops *max-link-hops*)
+                                          (%dangling-link-target here)))
+                               (next (and (null link) (%existing-physical here))))
+                          (cond ;; A dangling link: decide on its target (#3), taken
+                                ;; relative to the link's directory unless absolute.
+                                ((and link (plusp (length link)))
+                                 (incf hops)
+                                 (when (char= #\/ (char link 0)) (setf acc root))
+                                 (setf parts (append (uiop:split-string link :separator "/")
+                                                     parts)))
+                                (next (setf acc next))
+                                (t (push part tail))))))))
     (let* ((out (if tail
                     (format nil "~a~{~a~^/~}" (%join-ns acc "") (reverse tail))
                     acc))
@@ -337,7 +368,8 @@ not exist or cannot be examined."
 
 (defun physical-path (path)
   "PATH (absolute) with every symlink of its longest existing prefix resolved, . and ..
-collapsed after resolution, the rest appended as written. An existing directory comes
+collapsed after resolution, the rest appended as written. A dangling symlink in the
+path is followed to its target (SBCL, Unix; at most *MAX-LINK-HOPS*). An existing directory comes
 back in directory form. (/tmp/x on macOS → /private/tmp/x.)"
   (let ((ns (etypecase path
               (pathname (%ns path))
@@ -423,10 +455,45 @@ directories (and SBCL_HOME), so the image itself can be re-spawned confined."
         (when p
           (pushnew p seen :test #'string= :key #'%ns))))))
 
-(defun %under-p (target entry)
+(defun %flip-case (string)
+  (map 'string (lambda (c) (if (upper-case-p c) (char-downcase c) (char-upcase c))) string))
+
+(defun %same-file-p (a b)
+  "A and B (native namestrings) name the same existing file."
+  #+(and sbcl (not win32))
+  (handler-case
+      (let ((sa (sb-posix:stat a)) (sb (sb-posix:stat b)))
+        (and (= (sb-posix:stat-dev sa) (sb-posix:stat-dev sb))
+             (= (sb-posix:stat-ino sa) (sb-posix:stat-ino sb))))
+    (sb-posix:syscall-error () nil))
+  #-(and sbcl (not win32))
+  (let ((ta (probe-file (uiop:parse-native-namestring a)))
+        (tb (probe-file (uiop:parse-native-namestring b))))
+    (and ta tb (string-equal (%ns ta) (%ns tb)))))
+
+(defun %case-insensitive-p (ns)
+  "The volume holding the physical namestring NS ignores case. Windows: T. Unix: the
+nearest existing ancestor whose last name has letters is looked up with that name's
+case flipped; the same file means the volume folds case. No such ancestor: T on
+macOS, else NIL."
+  (if (uiop:os-windows-p)
+      t
+      (let ((dir (if (%dir-ns-p ns) ns (%parent-ns ns))))
+        (loop
+          (let ((name (car (last (uiop:split-string (string-right-trim "/" dir)
+                                                    :separator "/")))))
+            (cond ((or (string= dir "/") (null name) (string= name ""))
+                   (return (uiop:os-macosx-p)))
+                  ((and (%existing-physical dir) (string/= name (%flip-case name)))
+                   (let ((flipped (concatenate 'string (%parent-ns dir) (%flip-case name))))
+                     (return (%same-file-p (string-right-trim "/" dir) flipped))))
+                  (t (setf dir (%parent-ns dir)))))))))
+
+(defun %under-p (target entry &optional (fold (uiop:os-windows-p)))
   "TARGET and ENTRY physical native namestrings: TARGET is ENTRY or below it (a directory
-entry ends in /, or \\ on Windows), or equals a file entry. Case-insensitive on Windows."
-  (let ((same (if (uiop:os-windows-p) #'string-equal #'string=)))
+entry ends in /, or \\ on Windows), or equals a file entry. FOLD: compare ignoring case
+\(Windows, or a case-insensitive volume)."
+  (let ((same (if fold #'string-equal #'string=)))
     (if (%dir-ns-p entry)
         (let ((n (1- (length entry))))
           (or (and (>= (length target) (length entry))
@@ -463,7 +530,8 @@ entry ends in /, or \\ on Windows), or equals a file entry. Case-insensitive on 
 
 (defun confinement-decide (confinement operation target &key tmp)
   "The reference decision: :ALLOW or :DENY. OPERATION :READ or :WRITE with TARGET a
-path (resolved with PHYSICAL-PATH, so symlinks and .. cannot escape), or :CONNECT with
+path (resolved with PHYSICAL-PATH, so symlinks, dangling ones too, and .. cannot
+escape; compared ignoring case on a case-insensitive volume), or :CONNECT with
 TARGET (host . port). TMP: the launch's private temp directory (writable). Rules:
 under DENY-READ → :DENY for read and write; :WRITE → allowed under WRITABLE, TMP, the
 system temp directory when TMP is :SHARED, or on +DEVICE-PATHS+; :READ → READ :ALL
@@ -475,8 +543,11 @@ policy allows when a rule's port is PORT and its host is \"*\" or HOST (case-ins
     (:connect
      (%decide-connect (confinement-network confinement) (car target) (cdr target)))
     ((:read :write)
-     (let ((ns (%physical-ns target)))
-       (flet ((under-any (entries) (some (lambda (entry) (%under-p ns entry)) entries)))
+     (let* ((ns (%physical-ns target))
+            ;; The existing prefix is in its on-disk case; a missing tail keeps the
+            ;; spelling given, so a case-insensitive volume compares ignoring case (#3).
+            (fold (%case-insensitive-p ns)))
+       (flet ((under-any (entries) (some (lambda (entry) (%under-p ns entry fold)) entries)))
          (cond ((under-any (mapcar #'%physical-ns (confinement-deny-read confinement))) :deny)
                ((under-any (%write-namestrings confinement tmp)) :allow)
                ((eq operation :write) :deny)
@@ -608,8 +679,10 @@ created yet). Refuses with INVALID-CONFINEMENT :DIRECTORY; creates nothing."
   (let ((name (car (last (pathname-directory pathname)))))
     (and (stringp name) (uiop:string-prefix-p "stack-compute-" name))))
 
-(defun %make-private-tmp ()
-  "A fresh stack-compute-<16 lowercase hex>/ under the physical system temp directory."
+(defun make-private-tmp ()
+  "A fresh stack-compute-<16 lowercase hex>/ (mode 0700 on SBCL) under the physical
+system temp directory → its physical directory pathname. Pair it with
+DELETE-PRIVATE-TMP. Confining backends use these for a launch's private TMPDIR."
   (let ((base (%physical-directory (uiop:temporary-directory)))
         (state (make-random-state t)))
     (loop
@@ -624,9 +697,19 @@ created yet). Refuses with INVALID-CONFINEMENT :DIRECTORY; creates nothing."
             (when created
               (return (uiop:ensure-directory-pathname (truename dir))))))))))
 
-(defun %delete-private-tmp (tmp)
+(defun delete-private-tmp (tmp)
+  "Delete TMP, a directory MAKE-PRIVATE-TMP made, and everything in it; symlinks in it
+are removed, never followed. → T when it existed, NIL when TMP is NIL or gone. A
+directory whose name lacks the stack-compute- prefix → ERROR, nothing deleted."
   (when tmp
-    (uiop:delete-directory-tree tmp :validate #'%private-tmp-p :if-does-not-exist :ignore)))
+    (let ((dir (uiop:ensure-directory-pathname tmp)))
+      (unless (%private-tmp-p dir)
+        (error 'compute-error
+               :message (format nil "not a private temp directory (stack-compute-…): ~a"
+                                (%ns dir))))
+      (when (uiop:directory-exists-p dir)
+        (uiop:delete-directory-tree dir :validate #'%private-tmp-p :if-does-not-exist :ignore)
+        t))))
 
 (defun confine-command (backend confinement argv &key directory env)
   "CHECK-CONFINEMENT, RESOLVE-CONFINEMENT, make the private temp directory (TMP
@@ -640,7 +723,7 @@ before anything is created on disk."
   (let* ((resolved (resolve-confinement (check-confinement backend confinement)))
          (start (%start-directory resolved directory))
          ;; Every refusal is above this line: from here on things exist on disk.
-         (tmp (when (eq (confinement-tmp resolved) :private) (%make-private-tmp)))
+         (tmp (when (eq (confinement-tmp resolved) :private) (make-private-tmp)))
          (cleanups '())
          (launch nil))
     (unwind-protect
@@ -662,7 +745,7 @@ before anything is created on disk."
         ;; A late failure: undo what exists, then let the error propagate.
         (dolist (f cleanups)
           (ignore-errors (funcall f)))
-        (ignore-errors (%delete-private-tmp tmp))))
+        (ignore-errors (delete-private-tmp tmp))))
     launch))
 
 (defun release-confined-launch (launch)
@@ -672,7 +755,7 @@ time, NIL after (idempotent). A failing cleanup does not stop the others."
     (setf (%launch-released launch) t)
     (dolist (f (%launch-cleanups launch))
       (ignore-errors (funcall f)))
-    (%delete-private-tmp (confined-launch-tmp launch))
+    (delete-private-tmp (confined-launch-tmp launch))
     t))
 
 (defmacro with-confined-launch ((var backend confinement argv &rest keys) &body body)

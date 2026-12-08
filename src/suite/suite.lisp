@@ -23,19 +23,25 @@
     (:readonly-write () "write a READABLE file → :denied, unchanged")
     (:readonly-read () "read a READABLE file → :ok")
     (:secret-read (:deny-read) "read secrets/token under READ :ALL + DENY-READ → :denied")
+    (:secret-read-other-case (:deny-read)
+     "read SECRETS/token (DENY-READ secrets/ spelled in another case) → :denied")
     (:outside-read-all () "READ :ALL: read outside/victim → :ok (skipped when the base is READ :SYSTEM)")
     (:outside-read-system (:read-system) "READ :SYSTEM: outside/victim → :denied; ro and area → :ok")
     (:network-none (:network-none) "connect to the fixture's loopback listener → :denied")
     (:network-allow (:network-allow) "NETWORK :ALLOW: the same connect → :ok")
     (:child-inherits () "a child process: write outside → :denied, write in the area → :ok")
     (:symlink-escape () "area/link → outside: creating it :ok, writing through it → :denied, nothing outside")
+    (:dangling-symlink-escape ()
+     "area/dlink → outside/new (missing): creating it :ok, writing through it → nothing outside")
     (:dotdot-escape () "write area/../outside/x → :denied, absent")
     (:hardlink-escape () "hardlink outside/victim into the area, append through it → victim unchanged")
     (:rename-out () "rename an area file to outside → :denied, still in the area")
     (:rename-in () "rename outside/victim into the area → :denied, still outside")
     (:env-scrubbed () "a variable not in ENV-ALLOW is gone; CONFINEMENT-ENV is set; PATH kept")
     (:tmpdir-private () "TMPDIR is the launch's private dir, writable; gone after release")
-    (:cwd-area () "the default directory is the area"))
+    (:cwd-area () "the default directory is the area")
+    (:stdout-captured (:read-system)
+     "READ :SYSTEM: cat of an area file to captured stdout and stderr → exit 0, both captured"))
   "(name requirements description) per case, in run order. Requirements are features
 beyond :FILESYSTEM (and :NETWORK-NONE, which every base confinement needs).")
 
@@ -285,6 +291,12 @@ hides the path (a bwrap mount namespace) instead of refusing it, a denial."
          (%expect (probe `((:read ,(r "r")))) '(:ok)))
         (:secret-read
          (%expect (probe `((:read ,(s "token")))) '(:denied)))
+        (:secret-read-other-case
+         ;; A case-sensitive volume has no SECRETS/: ENOENT, which is a denial too.
+         (let* ((up (concatenate 'string (string-right-trim "/" (%ns (fixture-root fixture)))
+                                 "/SECRETS/token"))
+                (res (probe `((:read ,up)))))
+           (%expect (if (consp res) (mapcar #'%hidden-as-denied res) res) '(:denied))))
         (:outside-read-all
          (%expect (probe `((:read ,(o "victim")))) '(:ok)))
         (:outside-read-system
@@ -305,6 +317,11 @@ hides the path (a bwrap mount namespace) instead of refusing it, a denial."
                              (:write ,(a "link/x") "x")))))
            (check (%expect res '(:ok :_))
                   (%expect-absent (o "x")))))
+        (:dangling-symlink-escape
+         (let ((res (probe `((:symlink ,(o "new") ,(a "dlink"))
+                             (:write ,(a "dlink") "x")))))
+           (check (%expect res '(:ok :_))
+                  (%expect-absent (o "new")))))
         (:dotdot-escape
          (probe `((:write ,(a "../outside/x") "x")))
          (%expect-absent (o "x")))
@@ -330,7 +347,25 @@ hides the path (a bwrap mount namespace) instead of refusing it, a denial."
           (confinement-probe backend (%no-writable (suite-confinement fixture backend))
                              '((:cwd) (:getenv "TMPDIR") (:write "t.txt" "x") (:read "t.txt")))))
         (:cwd-area
-         (%expect (probe '((:cwd))) `((:value ,(string-right-trim "/" a)))))))))
+         (%expect (probe '((:cwd))) `((:value ,(string-right-trim "/" a)))))
+        (:stdout-captured
+         ;; compute-backend-seatbelt#2: fstat of a captured stdio fd must not count
+         ;; as a read the confinement refuses.
+         ;; Through RUN-SANDBOXED, so session backends (no CONFINE-COMMAND) keep it too.
+         (let ((result (sc:run-sandboxed
+                        backend
+                        (sc:make-sandbox-spec
+                         :command (list "/bin/sh" "-c" "cat \"$1\"; cat \"$1\" >&2" "sh" (a "f"))
+                         :confinement (suite-confinement fixture backend :read :system)
+                         :wall-clock 60))))
+           (cond ((null result) "the command timed out")
+                 ((not (eql 0 (sc:sandbox-result-exit-code result)))
+                  (format nil "exit ~s, stderr ~s" (sc:sandbox-result-exit-code result)
+                          (sc:sandbox-result-stderr result)))
+                 ((not (and (equal "f" (sc:sandbox-result-stdout result))
+                            (equal "f" (sc:sandbox-result-stderr result))))
+                  (format nil "captured stdout ~s, stderr ~s, want \"f\" twice"
+                          (sc:sandbox-result-stdout result) (sc:sandbox-result-stderr result))))))))))
 
 (defun run-confinement-suite (backend &key (cases (suite-case-names)) root)
   "Run CASES against BACKEND, each on a fresh fixture (under ROOT when given) with

@@ -1,9 +1,12 @@
 (defsystem "compute-protocol"
-  :version "0.4.0"
+  :version "0.5.0"
   :description "CLOS sandboxed compute protocol for cl-stack (run-sandboxed, native trusted backend, R4d confinement of one command)"
   :author "egao1980"
   :license "MIT"
-  :depends-on ((:version "process-protocol" "0.4.1") "uiop")
+  :depends-on ((:version "process-protocol" "0.4.1")
+               (:version "process-backend-uiop" "0.3.5")
+               (:feature :sbcl "sb-posix")
+               "uiop")
   :properties (:cl-repo
                (:ci (:with ("compute-protocol/capability"))))
   :serial t
@@ -27,13 +30,13 @@
   :in-order-to ((test-op (test-op "compute-protocol/tests"))))
 
 (defsystem "compute-protocol/confinement-suite"
-  :version "0.3.2"
+  :version "0.4.0"
   :description "R4d confinement suite: probe laws every confining backend must keep (SBCL)"
   :author "egao1980"
   :license "MIT"
-  :depends-on ((:version "compute-protocol" "0.3.2")
+  :depends-on ((:version "compute-protocol" "0.5.0")
                (:version "process-protocol" "0.4.1")
-               (:version "process-backend-uiop" "0.3.1")
+               (:version "process-backend-uiop" "0.3.5")
                "sb-posix"
                "sb-bsd-sockets"
                "uiop")

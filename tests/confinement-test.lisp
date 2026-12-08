@@ -400,3 +400,88 @@ plus area/link → outside/ (when ln -s works)."
                            (compute-protocol:make-confinement :writable '("/w/")
                                                               :network (%policy "*" 1)))
                           :network)))))
+
+;;; #3: a dangling symlink is decided on its target; a case-insensitive volume
+;;; compares paths case-insensitively.
+
+(defun %case-insensitive-volume-p (dir)
+  "DIR (an existing directory) is on a volume that ignores case: its upcased
+spelling names the same directory."
+  (let* ((ns (%ns dir))
+         (up (string-upcase ns)))
+    (and (string/= ns up)
+         (let ((u (ignore-errors (truename (uiop:parse-native-namestring up)))))
+           (and u (string= (%ns (truename dir)) (%ns u)))))))
+
+(deftest physical-path-dangling-symlink
+  (if (not (and (unix-p) (member :sbcl *features*)))
+      (skip "dangling symlinks are followed on SBCL (sb-posix readlink); Unix")
+      (with-temp-tree (root "area/" "outside/")
+        (%ln-s (sub root "outside/new") (sub root "area/dangling"))
+        (%ln-s "../outside/rel-new" (sub root "area/rel-dangling"))
+        (%ln-s (sub root "area/dangling") (sub root "area/chain"))
+        (%ln-s (sub root "area/loop") (sub root "area/loop"))
+        (flet ((pp* (rel) (%ns (compute-protocol:physical-path (concatenate 'string (%ns root) rel)))))
+          (ok (equal (%ns (sub root "outside/new")) (pp* "area/dangling")) "absolute target")
+          (ok (equal (%ns (sub root "outside/rel-new")) (pp* "area/rel-dangling")) "relative target")
+          (ok (equal (%ns (sub root "outside/new")) (pp* "area/chain")) "a chain of links")
+          (ok (equal (%ns (sub root "outside/new/x")) (pp* "area/dangling/x")) "a tail below the link")
+          (ok (stringp (pp* "area/loop/x")) "a link loop ends")))))
+
+(deftest confinement-decide-dangling-symlink
+  (if (not (and (unix-p) (member :sbcl *features*)))
+      (skip "dangling symlinks are followed on SBCL (sb-posix readlink); Unix")
+      (let ((root (%decide-tree)))
+        (unwind-protect
+             (let ((c (%decide-confinement root :all)))
+               (%ln-s (sub root "outside/new") (sub root "area/dangling"))
+               (%ln-s (sub root "secrets/new") (sub root "area/to-secret"))
+               (ok (eq :deny (compute-protocol:confinement-decide c :write (sub root "area/dangling")))
+                   "a write through a dangling link lands outside")
+               (ok (eq :deny (compute-protocol:confinement-decide c :read (sub root "area/to-secret")))
+                   "a dangling link into DENY-READ"))
+          (uiop:delete-directory-tree root :validate t)))))
+
+(deftest confinement-decide-case-insensitive
+  (let ((root (%decide-tree)))
+    (unwind-protect
+         (if (not (%case-insensitive-volume-p root))
+             (skip "the temp volume is case-sensitive")
+             (let ((c (%decide-confinement root :all)))
+               (ok (eq :deny (compute-protocol:confinement-decide c :read (sub root "SECRETS/token")))
+                   "an existing file, other case")
+               (ok (eq :deny (compute-protocol:confinement-decide c :read (sub root "SECRETS/missing")))
+                   "a missing tail, other case")
+               (ok (eq :deny (compute-protocol:confinement-decide
+                              (compute-protocol:make-confinement
+                               :writable (list (sub root "area/"))
+                               :deny-read (list (sub root "area/.ssh/")))
+                              :write (sub root "area/.SSH/id")))
+                   "a missing DENY-READ directory, other case")
+               (ok (eq :allow (compute-protocol:confinement-decide c :write (sub root "AREA/new")))
+                   "the area, other case")))
+      (uiop:delete-directory-tree root :validate t))))
+
+;;; #11: the private temp directory helpers are exported.
+
+(deftest private-tmp-helpers
+  (let ((tmp (compute-protocol:make-private-tmp)))
+    (ok (uiop:directory-exists-p tmp))
+    (ok (uiop:string-prefix-p "stack-compute-" (car (last (pathname-directory tmp)))))
+    (ok (equal (%ns tmp) (%ns (compute-protocol:physical-path tmp))) "physical")
+    #+(and sbcl unix)
+    (ok (= #o700 (logand #o777 (sb-posix:stat-mode (sb-posix:stat (%ns tmp))))) "mode 0700")
+    (with-temp-tree (outside "keep/")
+      (write-text (sub outside "keep/file") "keep")
+      (when (unix-p)
+        (%ln-s (sub outside "keep/") (sub tmp "link")))
+      (write-text (sub tmp "sub/f") "x")
+      (ok (compute-protocol:delete-private-tmp tmp))
+      (ng (uiop:directory-exists-p tmp) "deleted")
+      (ok (uiop:file-exists-p (sub outside "keep/file")) "a symlink in it is not followed"))
+    (ng (compute-protocol:delete-private-tmp tmp) "already gone → NIL")
+    (ng (compute-protocol:delete-private-tmp nil))
+    (with-temp-tree (other "x/")
+      (ok (signals (compute-protocol:delete-private-tmp other) 'error)
+          "refuses a directory without the stack-compute- prefix")
+      (ok (uiop:directory-exists-p other)))))

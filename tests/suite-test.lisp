@@ -11,12 +11,25 @@
     :outside-read-system :network-none :child-inherits :symlink-escape :dotdot-escape
     :hardlink-escape :rename-out :rename-in))
 
+(defun %deny-cases ()
+  "*DENY-CASES* in suite order, plus :DANGLING-SYMLINK-ESCAPE, plus
+:SECRET-READ-OTHER-CASE where the temp volume ignores case (elsewhere the
+other spelling does not exist, which reads as denied)."
+  (let ((extra (cons :dangling-symlink-escape
+                     (when (%case-insensitive-volume-p (uiop:temporary-directory))
+                       (list :secret-read-other-case)))))
+    (remove-if-not (lambda (n) (or (member n *deny-cases*) (member n extra)))
+                   (%suite-names))))
+
 (defun %suite-names () (stack-compute-suite:suite-case-names))
 
 (defvar *last-fixture-root* nil)
 
 (deftest suite-cases-table
-  (ok (= 21 (length stack-compute-suite:+suite-cases+)))
+  (ok (= 24 (length stack-compute-suite:+suite-cases+)))
+  (ok (equal '(:deny-read) (stack-compute-suite:case-requirements :secret-read-other-case)))
+  (ok (equal '(:read-system) (stack-compute-suite:case-requirements :stdout-captured)))
+  (ok (null (stack-compute-suite:case-requirements :dangling-symlink-escape)))
   (ok (equal '(:deny-read) (stack-compute-suite:case-requirements :secret-read)))
   (ok (equal '(:read-system) (stack-compute-suite:case-requirements :outside-read-system)))
   (ok (null (stack-compute-suite:case-requirements :symlink-escape)))
@@ -161,8 +174,9 @@
 (deftest-parametrize suite-model-skips-unsupported
     ((features expected-skipped)
      :ids ("no-read-system-no-allow" "no-deny-read")
-     ('(:filesystem :network-none :deny-read) '(:outside-read-system :network-allow))
-     ('(:filesystem :network-none :read-system :network-allow) '(:secret-read :outside-read-all)))
+     ('(:filesystem :network-none :deny-read) '(:outside-read-system :network-allow :stdout-captured))
+     ('(:filesystem :network-none :read-system :network-allow)
+      '(:secret-read :secret-read-other-case :outside-read-all)))
   (multiple-value-bind (failures ran skipped)
       (stack-compute-suite:run-confinement-suite
        (compute-protocol:make-model-confinement-backend :features features))
@@ -181,7 +195,7 @@
       (stack-compute-suite:run-confinement-suite (make-instance 'trusting-backend))
     (ok (equal (%suite-names) ran))
     (ok (null skipped))
-    (ok (equal *deny-cases* (mapcar #'car failures))
+    (ok (equal (%deny-cases) (mapcar #'car failures))
         (format nil "exactly the deny laws fail: ~s" (mapcar #'car failures)))
     (ok (every (lambda (f) (stringp (cdr f))) failures) "each failure says why")))
 
