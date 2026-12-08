@@ -36,7 +36,7 @@ There is **no in-process CL sandbox**. Untrusted Lisp runs in a container image 
 - stdout / stderr are read while the child runs: 1 MiB of output under a timeout no longer stalls.
 - `:env` is added to the inherited environment (`:env-mode :merge`, the default). `:env-mode :replace` gives the child `:env` only. A `NIL` value unsets. Confining backends build the environment from the confinement's `:env-mode`.
 - `make-private-tmp` / `delete-private-tmp` are exported for confining backends (#11).
-- Model backend: a dangling symlink is decided on its target, and paths compare ignoring case on a case-insensitive volume (#3).
+- Model backend: a dangling symlink is decided on its target (SBCL; other Lisps keep the missing tail as written), and paths compare ignoring case on a case-insensitive volume (#3).
 - Confinement suite 0.4.0: laws `:dangling-symlink-escape`, `:secret-read-other-case` and `:stdout-captured` (#7).
 
 ## Confinement (0.3.0, R4d)

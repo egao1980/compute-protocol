@@ -84,8 +84,12 @@
    :process-group :backend (process-backend-uiop:make-uiop-process-backend)))
 
 (defun %pid-alive-p (pid)
-  (zerop (nth-value 2 (uiop:run-program (list "kill" "-0" (princ-to-string pid))
-                                        :ignore-error-status t))))
+  "PID is a running process. A zombie counts as gone: in a CI job container
+nothing reaps an orphan, so a killed grandchild stays a zombie."
+  (let ((stat (string-trim '(#\Space #\Newline)
+                           (uiop:run-program (list "ps" "-o" "stat=" "-p" (princ-to-string pid))
+                                             :output :string :ignore-error-status t))))
+    (and (plusp (length stat)) (char/= #\Z (char stat 0)))))
 
 (deftest native-timeout-kills-the-tree
   (if (not (and (%unix-p) (%group-kill-p)))

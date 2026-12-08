@@ -351,11 +351,13 @@ hides the path (a bwrap mount namespace) instead of refusing it, a denial."
         (:stdout-captured
          ;; compute-backend-seatbelt#2: fstat of a captured stdio fd must not count
          ;; as a read the confinement refuses.
-         (let ((result (sc:run-confined backend
-                                        (suite-confinement fixture backend :read :system)
-                                        (list "/bin/sh" "-c" "cat \"$1\"; cat \"$1\" >&2"
-                                              "sh" (a "f"))
-                                        :wall-clock 60)))
+         ;; Through RUN-SANDBOXED, so session backends (no CONFINE-COMMAND) keep it too.
+         (let ((result (sc:run-sandboxed
+                        backend
+                        (sc:make-sandbox-spec
+                         :command (list "/bin/sh" "-c" "cat \"$1\"; cat \"$1\" >&2" "sh" (a "f"))
+                         :confinement (suite-confinement fixture backend :read :system)
+                         :wall-clock 60))))
            (cond ((null result) "the command timed out")
                  ((not (eql 0 (sc:sandbox-result-exit-code result)))
                   (format nil "exit ~s, stderr ~s" (sc:sandbox-result-exit-code result)

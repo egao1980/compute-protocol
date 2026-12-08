@@ -414,8 +414,8 @@ spelling names the same directory."
            (and u (string= (%ns (truename dir)) (%ns u)))))))
 
 (deftest physical-path-dangling-symlink
-  (if (not (unix-p))
-      (skip "symlinks via ln -s (Unix)")
+  (if (not (and (unix-p) (member :sbcl *features*)))
+      (skip "dangling symlinks are followed on SBCL (sb-posix readlink); Unix")
       (with-temp-tree (root "area/" "outside/")
         (%ln-s (sub root "outside/new") (sub root "area/dangling"))
         (%ln-s "../outside/rel-new" (sub root "area/rel-dangling"))
@@ -429,8 +429,8 @@ spelling names the same directory."
           (ok (stringp (pp* "area/loop/x")) "a link loop ends")))))
 
 (deftest confinement-decide-dangling-symlink
-  (if (not (unix-p))
-      (skip "symlinks via ln -s (Unix)")
+  (if (not (and (unix-p) (member :sbcl *features*)))
+      (skip "dangling symlinks are followed on SBCL (sb-posix readlink); Unix")
       (let ((root (%decide-tree)))
         (unwind-protect
              (let ((c (%decide-confinement root :all)))
