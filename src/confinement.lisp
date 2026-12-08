@@ -317,10 +317,12 @@ not exist or cannot be examined."
   "The target (as stored) of NS when NS is a symlink whose target does not exist (or
 a loop), else NIL. (SBCL's TRUENAME gives such a link back unresolved.)"
   #+(and sbcl (not win32))
-  (ignore-errors
-   (when (and (sb-posix:s-islnk (sb-posix:stat-mode (sb-posix:lstat ns)))
-              (not (ignore-errors (sb-posix:stat ns))))
-     (sb-posix:readlink ns)))
+  (handler-case
+      (when (and (sb-posix:s-islnk (sb-posix:stat-mode (sb-posix:lstat ns)))
+                 (handler-case (progn (sb-posix:stat ns) nil)
+                   (sb-posix:syscall-error () t)))
+        (sb-posix:readlink ns))
+    (sb-posix:syscall-error () nil))
   #-(and sbcl (not win32))
   (progn ns nil))
 
@@ -459,13 +461,14 @@ directories (and SBCL_HOME), so the image itself can be re-spawned confined."
 (defun %same-file-p (a b)
   "A and B (native namestrings) name the same existing file."
   #+(and sbcl (not win32))
-  (ignore-errors
-   (let ((sa (sb-posix:stat a)) (sb (sb-posix:stat b)))
-     (and (= (sb-posix:stat-dev sa) (sb-posix:stat-dev sb))
-          (= (sb-posix:stat-ino sa) (sb-posix:stat-ino sb)))))
+  (handler-case
+      (let ((sa (sb-posix:stat a)) (sb (sb-posix:stat b)))
+        (and (= (sb-posix:stat-dev sa) (sb-posix:stat-dev sb))
+             (= (sb-posix:stat-ino sa) (sb-posix:stat-ino sb))))
+    (sb-posix:syscall-error () nil))
   #-(and sbcl (not win32))
-  (let ((ta (ignore-errors (truename (uiop:parse-native-namestring a))))
-        (tb (ignore-errors (truename (uiop:parse-native-namestring b)))))
+  (let ((ta (probe-file (uiop:parse-native-namestring a)))
+        (tb (probe-file (uiop:parse-native-namestring b))))
     (and ta tb (string-equal (%ns ta) (%ns tb)))))
 
 (defun %case-insensitive-p (ns)
