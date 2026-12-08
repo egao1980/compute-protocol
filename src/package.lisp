@@ -25,6 +25,8 @@
            #:sandbox-spec-runtime
            #:sandbox-spec-mounts
            #:sandbox-spec-env
+           #:sandbox-spec-env-mode
+           #:+env-modes+
            #:sandbox-spec-network
            #:sandbox-spec-cpu-limit
            #:sandbox-spec-memory-limit
@@ -132,6 +134,8 @@
            #:confinement-requirements
            #:check-confinement
            #:physical-path
+           #:make-private-tmp
+           #:delete-private-tmp
            #:resolve-confinement
            #:system-read-paths
            #:confinement-decide

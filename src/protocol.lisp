@@ -13,6 +13,7 @@
    (runtime :initarg :runtime :reader sandbox-spec-runtime :initform :native)
    (mounts :initarg :mounts :reader sandbox-spec-mounts :initform nil)
    (env :initarg :env :reader sandbox-spec-env :initform nil)
+   (env-mode :initarg :env-mode :reader sandbox-spec-env-mode :initform :merge)
    (network :initarg :network :reader sandbox-spec-network :initform :none)
    (cpu-limit :initarg :cpu-limit :reader sandbox-spec-cpu-limit :initform nil)
    (memory-limit :initarg :memory-limit :reader sandbox-spec-memory-limit :initform nil)
@@ -34,7 +35,12 @@ DIRECTORY (0.4.0) is the command's working directory: a host path for the
 native backend, a path inside the container for container backends. NIL keeps
 the backend's default.
 INPUT (0.4.0) is a string (UTF-8) or an octet vector written to the
-command's standard input, which is then closed. NIL: no standard input."))
+command's standard input, which is then closed. NIL: no standard input.
+ENV (alist of (name . value), a NIL value unsets) and ENV-MODE (0.5.0):
+:MERGE (default) adds ENV to the inherited environment, :REPLACE gives the
+command ENV only. Native and container backends honour ENV-MODE; a
+confining backend builds the environment from the confinement's own
+:ENV-MODE (:SCRUB / :INHERIT) and adds ENV."))
 
 (defclass egress-rule ()
   ((host :initarg :host :reader egress-rule-host)
@@ -117,7 +123,10 @@ else signals COMPUTE-ERROR."
        (not (stringp x))
        (every (lambda (b) (typep b '(unsigned-byte 8))) x)))
 
-(defun make-sandbox-spec (&key command code (runtime :native) mounts env
+(defparameter +env-modes+ '(:merge :replace)
+  "SANDBOX-SPEC :ENV-MODE values. :MERGE is the default.")
+
+(defun make-sandbox-spec (&key command code (runtime :native) mounts env (env-mode :merge)
                             (network :none) cpu-limit memory-limit wall-clock
                             allow-lisp artifacts confinement directory input)
   (when command
@@ -130,6 +139,9 @@ else signals COMPUTE-ERROR."
                             network)))
   (check-type mounts list)
   (mapc #'parse-mount mounts)
+  (unless (member env-mode +env-modes+)
+    (error 'compute-error
+           :message (format nil "env-mode must be one of ~s, got ~s" +env-modes+ env-mode)))
   (unless (or (null directory) (stringp directory) (pathnamep directory))
     (error 'compute-error
            :message (format nil "directory must be a string or pathname, got ~s" directory)))
@@ -145,6 +157,7 @@ else signals COMPUTE-ERROR."
                  :runtime runtime
                  :mounts mounts
                  :env env
+                 :env-mode env-mode
                  :network network
                  :cpu-limit cpu-limit
                  :memory-limit memory-limit

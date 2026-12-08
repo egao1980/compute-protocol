@@ -58,62 +58,17 @@ Wall-clock is always honored."))
     (string key)
     (symbol (symbol-name key))))
 
-(defun %env-strings (alist)
-  (when alist
-    (mapcar (lambda (pair)
-              (format nil "~a=~a" (%env-name (car pair)) (cdr pair)))
-            alist)))
+;;; Processes go through PROCESS-PROTOCOL:RUN (#12): the bound
+;;; *PROCESS-BACKEND*, else a PROCESS-BACKEND-UIOP backend. The child leads its
+;;; own process group (a job object on Windows) when the backend can do that,
+;;; so a timeout kills its whole tree; output is drained while the child runs.
 
-(defun %process-protocol-run ()
-  "PROCESS-PROTOCOL:RUN when *PROCESS-BACKEND* is bound, else NIL."
-  (let ((pkg (find-package '#:process-protocol)))
-    (when pkg
-      (let ((star (find-symbol "*PROCESS-BACKEND*" pkg))
-            (run (find-symbol "RUN" pkg)))
-        (when (and star run (boundp star) (symbol-value star) (fboundp run))
-          run)))))
-
-(defun %read-stream (stream)
-  "Drain STREAM; \"\" when absent, closed, or torn down under us (ABCL
-   closes the pipe when the child is terminated — STREAM-ERROR)."
-  (or (and stream
-           (ignore-errors
-            (and (open-stream-p stream)
-                 (uiop:slurp-stream-string stream))))
-      ""))
-
-(defun %launch-and-wait (argv &key env timeout directory input)
-  "Run ARGV via UIOP. TIMEOUT seconds → first value :TIMEOUT. INPUT is NIL or
-   a pathname read as standard input."
-  (let ((info (apply #'uiop:launch-program argv
-                     (append (list :output :stream
-                                   :error-output :stream)
-                             (when input (list :input input))
-                             (when directory (list :directory directory))
-                             (when env (list :environment env))))))
-    (unwind-protect
-         (let ((timed-out nil))
-           (cond
-             (timeout
-              (let ((deadline (+ (get-internal-real-time)
-                                 (max 1 (round (* timeout
-                                                  internal-time-units-per-second))))))
-                (loop while (uiop:process-alive-p info)
-                      do (when (>= (get-internal-real-time) deadline)
-                           (setf timed-out t)
-                           (uiop:terminate-process info :urgent t)
-                           (return))
-                         (sleep 0.02))))
-             (t
-              (uiop:wait-process info)))
-           (ignore-errors (uiop:wait-process info))
-           (let ((code (or (ignore-errors (uiop:wait-process info)) -1))
-                 (out (%read-stream (uiop:process-info-output info)))
-                 (err (%read-stream (uiop:process-info-error-output info))))
-             (values (if timed-out :timeout code) (or out "") (or err ""))))
-      (when (ignore-errors (uiop:process-alive-p info))
-        (ignore-errors (uiop:terminate-process info :urgent t))
-        (ignore-errors (uiop:wait-process info))))))
+(defun %env-pairs (alist)
+  "ALIST of (name . value) → (\"NAME\" . \"value\") pairs; a NIL value unsets."
+  (mapcar (lambda (pair)
+            (cons (%env-name (car pair))
+                  (and (cdr pair) (princ-to-string (cdr pair)))))
+          alist))
 
 (defun %host-directory (directory)
   "DIRECTORY (a native namestring or pathname) as a directory pathname, or NIL."
@@ -121,55 +76,30 @@ Wall-clock is always honored."))
     (uiop:ensure-directory-pathname
      (if (stringp directory) (uiop:parse-native-namestring directory) directory))))
 
-(defun %input-file (input)
-  "Write INPUT (a string, UTF-8, or an octet vector) to a fresh temporary file
-   → its pathname. The caller deletes it."
-  (if (stringp input)
-      (uiop:with-temporary-file (:pathname path :stream s :keep t
-                                 :external-format :utf-8 :prefix "compute-in")
-        (write-string input s)
-        path)
-      (uiop:with-temporary-file (:pathname path :stream s :keep t
-                                 :element-type '(unsigned-byte 8) :prefix "compute-in")
-        (write-sequence (coerce input '(vector (unsigned-byte 8))) s)
-        path)))
+(defun %process-backend ()
+  (or process-protocol:*process-backend*
+      (process-backend-uiop:make-uiop-process-backend)))
 
-(defun %run-uiop (argv &key env timeout directory input)
-  (let ((input-file (when input (%input-file input))))
-    (unwind-protect
-         (%run-uiop-1 argv :env env :timeout timeout :directory directory
-                           :input input-file)
-      (when input-file (ignore-errors (delete-file input-file))))))
-
-(defun %run-uiop-1 (argv &key env timeout directory input)
-  (let ((env-list (%env-strings env)))
-    (if timeout
-        ;; Poll + terminate so we can distinguish timeout from a real exit.
-        ;; UIOP RUN-PROGRAM :TIMEOUT (when present) only yields an exit code.
-        (%launch-and-wait argv :env env-list :timeout timeout
-                                :directory directory :input input)
-        (multiple-value-bind (out err code)
-            (apply #'uiop:run-program argv
-                   (append (list :ignore-error-status t
-                                 :output '(:string :stripped nil)
-                                 :error-output '(:string :stripped nil))
-                           (when input (list :input input))
-                           (when directory (list :directory directory))
-                           (when env-list (list :environment env-list))))
-          (values (or code 0) (or out "") (or err ""))))))
-
-(defun %invoke-process (argv &key env timeout directory input)
-  "process-protocol:run when *process-backend* is bound and TIMEOUT is NIL,
-else UIOP. Wall-clock is always enforced when TIMEOUT is set."
-  (let ((run (and (null timeout) (%process-protocol-run))))
-    (if run
+(defun %invoke-process (argv &key env (env-mode :merge) timeout directory input)
+  "Run ARGV to the end → (values exit-code stdout stderr). TIMEOUT seconds
+exceeded → the first value is :TIMEOUT and the process tree is gone."
+  (let* ((backend (%process-backend))
+         (group (and (process-protocol:backend-supports-p backend :process-group) t)))
+    (handler-case
         (multiple-value-bind (code out err)
-            (apply run argv (append (list :output :string :error-output :string)
-                                  (when env (list :env (%env-strings env)))
-                                  (when directory (list :directory directory))
-                                  (when input (list :input input))))
+            (process-protocol:run argv
+                                  :backend backend
+                                  :output :string
+                                  :error-output :string
+                                  :env (%env-pairs env)
+                                  :env-mode env-mode
+                                  :directory directory
+                                  :input input
+                                  :process-group group
+                                  :timeout timeout)
           (values code (%to-string out) (%to-string err)))
-        (%run-uiop argv :env env :timeout timeout :directory directory :input input))))
+      ;; Unwinding out of RUN killed the child (its tree with a process group).
+      (process-protocol:process-timeout-error () (values :timeout "" "")))))
 
 (defun %check-native-policy (backend spec)
   (when (and (sandbox-spec-code spec)
@@ -226,7 +156,8 @@ else UIOP. Wall-clock is always enforced when TIMEOUT is set."
      retry
        (return-from %run-argv-with-limits
          (multiple-value-bind (code out err)
-             (%invoke-process argv :env env :timeout limit
+             (%invoke-process argv :env env :env-mode (sandbox-spec-env-mode spec)
+                                   :timeout limit
                              :directory (%host-directory (sandbox-spec-directory spec))
                              :input (sandbox-spec-input spec))
            (if (eq code :timeout)
