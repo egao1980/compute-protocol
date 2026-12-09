@@ -1,7 +1,7 @@
 (defsystem "compute-protocol"
   :version "0.5.0"
   :description "CLOS sandboxed compute protocol for cl-stack (run-sandboxed, native trusted backend, R4d confinement of one command)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "process-protocol" "0.4.1")
                (:version "process-backend-uiop" "0.3.5")
@@ -21,7 +21,7 @@
 (defsystem "compute-protocol/capability"
   :version "0.1.0"
   :description "capability-protocol :compute adapter over compute-protocol"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("compute-protocol" "capability-protocol")
   :serial t
@@ -32,7 +32,7 @@
 (defsystem "compute-protocol/confinement-suite"
   :version "0.4.0"
   :description "R4d confinement suite: probe laws every confining backend must keep (SBCL)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "compute-protocol" "0.5.0")
                (:version "process-protocol" "0.4.1")
