@@ -80,13 +80,15 @@ Wall-clock is always honored."))
   (or process-protocol:*process-backend*
       (process-backend-uiop:make-uiop-process-backend)))
 
-(defun %invoke-process (argv &key env (env-mode :merge) timeout directory input)
-  "Run ARGV to the end → (values exit-code stdout stderr). TIMEOUT seconds
-exceeded → the first value is :TIMEOUT and the process tree is gone."
+(defun %invoke-process (argv &key env (env-mode :merge) timeout directory input
+                               (output-limit *default-output-limit*))
+  "Run ARGV to the end → (values exit-code stdout stderr truncated). TIMEOUT seconds
+exceeded → the first value is :TIMEOUT and the process tree is gone. OUTPUT-LIMIT:
+bytes kept per stream (NIL: all); TRUNCATED lists the streams cut."
   (let* ((backend (%process-backend))
          (group (and (process-protocol:backend-supports-p backend :process-group) t)))
     (handler-case
-        (multiple-value-bind (code out err)
+        (multiple-value-bind (code out err truncated)
             (process-protocol:run argv
                                   :backend backend
                                   :output :string
@@ -96,10 +98,11 @@ exceeded → the first value is :TIMEOUT and the process tree is gone."
                                   :directory directory
                                   :input input
                                   :process-group group
+                                  :output-limit output-limit
                                   :timeout timeout)
-          (values code (%to-string out) (%to-string err)))
+          (values code (%to-string out) (%to-string err) truncated))
       ;; Unwinding out of RUN killed the child (its tree with a process group).
-      (process-protocol:process-timeout-error () (values :timeout "" "")))))
+      (process-protocol:process-timeout-error () (values :timeout "" "" nil)))))
 
 (defun %check-native-policy (backend spec)
   (when (and (sandbox-spec-code spec)
@@ -153,15 +156,17 @@ exceeded → the first value is :TIMEOUT and the process tree is gone."
   (let ((limit (sandbox-spec-wall-clock spec))
         (env (sandbox-spec-env spec)))
     (tagbody
-     retry
-       (return-from %run-argv-with-limits
-         (multiple-value-bind (code out err)
-             (%invoke-process argv :env env :env-mode (sandbox-spec-env-mode spec)
-                                   :timeout limit
-                             :directory (%host-directory (sandbox-spec-directory spec))
-                             :input (sandbox-spec-input spec))
-           (if (eq code :timeout)
-               (let ((extra
+      retry
+      (return-from %run-argv-with-limits
+        (multiple-value-bind (code out err truncated)
+            (%invoke-process argv :env env :env-mode (sandbox-spec-env-mode spec)
+                                  :timeout limit
+                                  :directory (%host-directory (sandbox-spec-directory spec))
+                                  :input (sandbox-spec-input spec)
+                                  :output-limit (or (sandbox-spec-output-limit spec)
+                                                    *default-output-limit*))
+          (if (eq code :timeout)
+              (let ((extra
                       (restart-case
                           (error 'sandbox-timeout
                                  :spec spec
@@ -180,13 +185,14 @@ exceeded → the first value is :TIMEOUT and the process tree is gone."
                         (abort ()
                           :report "Abort sandbox execution"
                           (return-from %run-argv-with-limits nil)))))
-                 (setf limit (+ (or limit 0) extra))
-                 (go retry))
-               (make-sandbox-result
-                :exit-code code
-                :stdout out
-                :stderr err
-                :artifacts (sandbox-spec-artifacts spec))))))))
+                (setf limit (+ (or limit 0) extra))
+                (go retry))
+              (make-sandbox-result
+               :exit-code code
+               :stdout out
+               :stderr err
+               :truncated truncated
+               :artifacts (sandbox-spec-artifacts spec))))))))
 
 (defun %run-lisp-code (spec)
   (let ((code (sandbox-spec-code spec)))

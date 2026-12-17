@@ -21,7 +21,8 @@
 (defparameter +confinement-features+
   '(:filesystem :read-system :deny-read
     :network-none :network-allow :network-ports :network-hosts
-    :cpu-limit :memory-limit :file-size-limit :process-limit)
+    :cpu-limit :memory-limit :file-size-limit :process-limit
+    :terminal)
   "Every feature a confinement can need, in the order CONFINEMENT-REQUIREMENTS
 and CONFINEMENT-UNSUPPORTED-MISSING list them.
   :FILESYSTEM     writes only under WRITABLE (every confinement needs it)
@@ -30,7 +31,9 @@ and CONFINEMENT-UNSUPPORTED-MISSING list them.
   :NETWORK-NONE   NETWORK :NONE      :NETWORK-ALLOW  NETWORK :ALLOW
   :NETWORK-PORTS  a policy whose egress rules all have host \"*\" (port allowlist)
   :NETWORK-HOSTS  a policy naming a host (needs a filtering proxy)
-  :CPU-LIMIT :MEMORY-LIMIT :FILE-SIZE-LIMIT :PROCESS-LIMIT  the limit is set")
+  :CPU-LIMIT :MEMORY-LIMIT :FILE-SIZE-LIMIT :PROCESS-LIMIT  the limit is set
+  :TERMINAL       TERMINAL is set: that one terminal device (and /dev/tty) is
+                  open to the command, no other (0.6.0)")
 
 (defparameter +default-env-allow+
   (append '("HOME" "LANG" "LC_*" "LOGNAME" "PATH" "SHELL" "TERM" "TZ" "USER")
@@ -48,9 +51,15 @@ compare case-insensitively.")
   "Credential locations under the user's home that DENY-READ :DEFAULT hides.")
 
 (defparameter +device-paths+
-  '("/dev/null" "/dev/zero" "/dev/random" "/dev/urandom" "/dev/tty")
+  '("/dev/null" "/dev/zero" "/dev/random" "/dev/urandom")
   "Unix device files every confinement may read and write (no other writes
-outside WRITABLE). Ignored on Windows.")
+outside WRITABLE). Ignored on Windows. No terminal (0.6.0): /dev/tty and the
+pty slaves are the user's terminals (compute-backend-seatbelt#4); a confinement
+opens one with TERMINAL.")
+
+(defvar *default-wall-clock* 3600
+  "Seconds RUN-CONFINED allows when neither the call nor the confinement sets a
+WALL-CLOCK (0.6.0). NIL: no limit.")
 
 ;;; The policy value
 
@@ -85,7 +94,14 @@ at it, removed on release), :SHARED (the system temp directory is writable),
                   :documentation "Processes, or NIL.")
    (wall-clock :initarg :wall-clock :reader confinement-wall-clock :initform nil
                :documentation "Seconds. Enforced by the launcher (RUN-CONFINED, the
-supervisor), never a backend feature."))
+supervisor), never a backend feature.")
+   (terminal :initarg :terminal :reader confinement-terminal :initform nil
+             :documentation "NIL, or the device path (a string under /dev/) of the terminal the
+launcher made for this command, e.g. a pty slave. Only that terminal and /dev/tty
+are open to the command; without it no terminal is (0.6.0). /dev/tty names the
+controlling terminal, so the launcher must start the command in a new session
+with TERMINAL as its controlling terminal (what pty spawners do); otherwise
+/dev/tty would be the host's terminal."))
   (:documentation "What one command may touch. Immutable; build with MAKE-CONFINEMENT."))
 
 (defun confinement-p (object)
@@ -132,16 +148,35 @@ supervisor), never a backend feature."))
         ((and (integerp x) (plusp x)) x)
         (t (%invalid field x (if real "not a positive number" "not a positive integer")))))
 
+(defun terminal-device-name-p (x)
+  "True when X is a string naming a terminal device: /dev/tty followed by letters
+and digits (/dev/ttys003, /dev/tty1, /dev/ttyS0), or /dev/pts/N. Only letters,
+digits and / can appear, so the name is safe in any profile language."
+  (and (stringp x)
+       (every (lambda (c) (or (char= c #\/) (and (char< c (code-char 128)) (alphanumericp c)))) x)
+       (or (and (> (length x) 8) (uiop:string-prefix-p "/dev/tty" x)
+                (not (find #\/ x :start 8)))
+           (and (> (length x) 9) (uiop:string-prefix-p "/dev/pts/" x)
+                (every #'digit-char-p (subseq x 9))))))
+
+(defun %terminal-device-ns-p (ns)
+  "NS (a physical namestring) is a terminal device: /dev/tty, /dev/tty…, /dev/pts/…,
+/dev/console."
+  (or (string= ns "/dev/tty") (string= ns "/dev/console")
+      (terminal-device-name-p ns)
+      (uiop:string-prefix-p "/dev/pts/" ns)))
+
 (defun make-confinement (&key writable readable (read :all) (deny-read :default)
                            (network :none) (env-mode :scrub)
                            (env-allow +default-env-allow+) env (tmp :private)
                            cpu-limit memory-limit file-size-limit process-limit
-                           wall-clock)
+                           wall-clock terminal)
   "A CONFINEMENT. WRITABLE: directories (read-write). READABLE: paths (read-only).
 READ :ALL | :SYSTEM. DENY-READ: paths, or :DEFAULT (DEFAULT-DENY-READ). NETWORK
 :NONE | :ALLOW | SANDBOX-NETWORK-POLICY. ENV-MODE :SCRUB | :INHERIT. ENV-ALLOW:
 names (\"LC_*\" = prefix). ENV: alist overrides. TMP :PRIVATE | :SHARED | :NONE.
-Limits: positive integers (WALL-CLOCK: positive seconds) or NIL. Paths must be
+Limits: positive integers (WALL-CLOCK: positive seconds) or NIL. TERMINAL: NIL or
+the terminal device the launcher made (see TERMINAL-DEVICE-NAME-P). Paths must be
 absolute; they are resolved (symlinks) at launch, not here. Anything else →
 INVALID-CONFINEMENT naming the field."
   (unless (member read '(:all :system)) (%invalid :read read "want :all or :system"))
@@ -156,6 +191,8 @@ INVALID-CONFINEMENT naming the field."
                                        (or (null (cdr e)) (stringp (cdr e)))))
                       env))
     (%invalid :env env "want an alist of (name . value-or-nil)"))
+  (unless (or (null terminal) (terminal-device-name-p terminal))
+    (%invalid :terminal terminal "want NIL or a terminal device path such as /dev/ttys003 or /dev/pts/3"))
   (make-instance 'confinement
                  :writable (%path-list :writable writable :directory t)
                  :readable (%path-list :readable readable)
@@ -172,7 +209,8 @@ INVALID-CONFINEMENT naming the field."
                  :memory-limit (%limit :memory-limit memory-limit)
                  :file-size-limit (%limit :file-size-limit file-size-limit)
                  :process-limit (%limit :process-limit process-limit)
-                 :wall-clock (%limit :wall-clock wall-clock :real t)))
+                 :wall-clock (%limit :wall-clock wall-clock :real t)
+                 :terminal (and terminal (copy-seq terminal))))
 
 ;;; Backends and their capabilities
 
@@ -248,7 +286,9 @@ when any rule names a host other than \"*\", else :NETWORK-PORTS); each limit th
     (when (confinement-cpu-limit c) (push :cpu-limit need))
     (when (confinement-memory-limit c) (push :memory-limit need))
     (when (confinement-file-size-limit c) (push :file-size-limit need))
-    (when (confinement-process-limit c) (push :process-limit need))
+    (progn
+      (when (confinement-process-limit c) (push :process-limit need))
+      (when (confinement-terminal c) (push :terminal need)))
     (remove-if-not (lambda (feature) (member feature need)) +confinement-features+)))
 
 (defun check-confinement (backend confinement)
@@ -406,7 +446,7 @@ Other fields are copied. Resolving twice changes nothing."
      :memory-limit (confinement-memory-limit c)
      :file-size-limit (confinement-file-size-limit c)
      :process-limit (confinement-process-limit c)
-     :wall-clock (confinement-wall-clock c))))
+     :wall-clock (confinement-wall-clock c) :terminal (confinement-terminal c))))
 
 (defun %lisp-directories ()
   "The running Lisp's runtime, core and home directories (pathnames)."
@@ -549,6 +589,13 @@ policy allows when a rule's port is PORT and its host is \"*\" or HOST (case-ins
             (fold (%case-insensitive-p ns)))
        (flet ((under-any (entries) (some (lambda (entry) (%under-p ns entry fold)) entries)))
          (cond ((under-any (mapcar #'%physical-ns (confinement-deny-read confinement))) :deny)
+               ((and (not (uiop:os-windows-p)) (%terminal-device-ns-p ns))
+                ;; Terminals are the user's: only the launcher's own one (and /dev/tty, then
+                ;; that one) is open (compute-backend-seatbelt#4).
+                (let ((terminal (confinement-terminal confinement)))
+                  (if (and terminal (or (string= ns terminal) (string= ns "/dev/tty")))
+                      :allow
+                      :deny)))
                ((under-any (%write-namestrings confinement tmp)) :allow)
                ((eq operation :write) :deny)
                ((eq (confinement-read confinement) :all) :allow)
@@ -627,6 +674,8 @@ EXTRA (both alists, NIL value unsets), then TMPDIR = TMP's native namestring whe
           :network (if (keywordp network) network :policy)
           :env-mode (confinement-env-mode c)
           :tmp (confinement-tmp c)
+          :terminal
+          (confinement-terminal c)
           :limits (loop for (key reader) in '((:cpu-limit confinement-cpu-limit)
                                               (:memory-limit confinement-memory-limit)
                                               (:file-size-limit confinement-file-size-limit)
@@ -769,15 +818,19 @@ time, NIL after (idempotent). A failing cleanup does not stop the others."
   (let ((backend process-protocol:*process-backend*))
     (and backend (process-protocol:backend-supports-p backend :process-group) t)))
 
-(defun run-confined (backend confinement argv &key directory env input wall-clock)
+(defun run-confined (backend confinement argv &key directory env input wall-clock
+                                                (output-limit *default-output-limit*))
   "Run ARGV confined, to the end, through PROCESS-PROTOCOL:RUN (:ENV-MODE :REPLACE,
 :PROCESS-GROUP T where the process backend supports it, output and error output as
-strings, INPUT a string or NIL) → SANDBOX-RESULT. WALL-CLOCK (default the
-confinement's) exceeded → the process tree is killed and SANDBOX-TIMEOUT is signalled
-\(restart ABORT-EXECUTION → NIL). The launch is always released."
-  (let ((limit (or wall-clock (confinement-wall-clock confinement))))
+strings, INPUT a string, an octet vector or NIL) → SANDBOX-RESULT. WALL-CLOCK
+\(default the confinement's, else *DEFAULT-WALL-CLOCK*) exceeded → the process tree is
+killed and SANDBOX-TIMEOUT is signalled (restart ABORT-EXECUTION → NIL).
+OUTPUT-LIMIT (default *DEFAULT-OUTPUT-LIMIT*, NIL for none): bytes kept per stream;
+a stream past it is cut (the child gets SIGPIPE) and SANDBOX-RESULT-TRUNCATED names
+it. The launch is always released."
+  (let ((limit (or wall-clock (confinement-wall-clock confinement) *default-wall-clock*)))
     (with-confined-launch (launch backend confinement argv :directory directory :env env)
-      (multiple-value-bind (code out err)
+      (multiple-value-bind (code out err truncated)
           (handler-case
               (process-protocol:run (confined-launch-argv launch)
                                     :env (confined-launch-env launch)
@@ -787,6 +840,7 @@ confinement's) exceeded → the process tree is killed and SANDBOX-TIMEOUT is si
                                     :input input
                                     :output :string
                                     :error-output :string
+                                    :output-limit output-limit
                                     :timeout limit)
             ;; Unwinding out of RUN killed the process (tree).
             (process-protocol:process-timeout-error () :timeout))
@@ -797,12 +851,40 @@ confinement's) exceeded → the process tree is killed and SANDBOX-TIMEOUT is si
               (abort-execution ()
                 :report "Abort the confined command (RUN-CONFINED returns NIL)."
                 nil))
-            (make-sandbox-result :exit-code code :stdout out :stderr err))))))
+            (make-sandbox-result :exit-code code :stdout out :stderr err
+                                 :truncated truncated))))))
+
+(defun %check-spec-carried (spec confinement)
+  "INVALID-CONFINEMENT for the first SPEC field CONFINEMENT does not carry (see
+RUN-SANDBOXED on a CONFINING-BACKEND)."
+  (flet ((refuse (field value why)
+           (error 'invalid-confinement
+                  :spec spec :field field :value value
+                  :message (format nil "the spec's ~(~s~) is not carried by the confinement: ~a"
+                                   field why))))
+    (loop for (field spec-value conf-value) in
+          (list (list :cpu-limit (sandbox-spec-cpu-limit spec) (confinement-cpu-limit confinement))
+                (list :memory-limit (sandbox-spec-memory-limit spec)
+                      (confinement-memory-limit confinement)))
+          do (when (and spec-value
+                        (not (and (realp spec-value) conf-value (<= conf-value spec-value))))
+               (refuse field spec-value
+                       "set the limit on the confinement (a confining backend enforces only that)")))
+    (when (sandbox-spec-mounts spec)
+      (refuse :mounts (sandbox-spec-mounts spec)
+              "a confinement has no mounts; use :writable / :readable"))
+    (let ((network (sandbox-spec-network spec)))
+      (unless (or (eq network :none) (eq network (confinement-network confinement)))
+        (refuse :network network "set the network on the confinement")))))
 
 (defmethod run-sandboxed ((backend confining-backend) spec)
-  "The spec's :COMMAND under its :CONFINEMENT (RUN-CONFINED, spec :ENV as extra env,
-spec :WALL-CLOCK). No confinement → INVALID-CONFINEMENT :CONFINEMENT; :CODE →
-SANDBOX-DENIED."
+  "The spec's :COMMAND under its :CONFINEMENT (RUN-CONFINED with the spec's :ENV as
+extra env, :DIRECTORY, :INPUT, :WALL-CLOCK and :OUTPUT-LIMIT). No confinement →
+INVALID-CONFINEMENT :CONFINEMENT; :CODE → SANDBOX-DENIED. A spec field the
+confinement does not carry → INVALID-CONFINEMENT naming it, before anything runs
+\(compute-protocol#16): :CPU-LIMIT / :MEMORY-LIMIT unless the confinement's limit is
+set and no larger; any :MOUNTS; a :NETWORK other than :NONE unless the confinement's
+network is the same."
   (let* ((spec (coerce-sandbox-spec spec))
          (confinement (sandbox-spec-confinement spec)))
     (when (sandbox-spec-code spec)
@@ -813,9 +895,13 @@ SANDBOX-DENIED."
                                   :message "a confining backend needs a :confinement"))
     (unless (sandbox-spec-command spec)
       (error 'compute-error :spec spec :message "sandbox-spec needs :command"))
+    (%check-spec-carried spec confinement)
     (run-confined backend confinement (%string-list (sandbox-spec-command spec))
                   :env (mapcar (lambda (entry)
                                  (cons (%env-name (car entry))
                                        (and (cdr entry) (princ-to-string (cdr entry)))))
                                (sandbox-spec-env spec))
-                  :wall-clock (sandbox-spec-wall-clock spec))))
+                  :directory (%host-directory (sandbox-spec-directory spec))
+                  :input (sandbox-spec-input spec)
+                  :wall-clock (sandbox-spec-wall-clock spec)
+                  :output-limit (or (sandbox-spec-output-limit spec) *default-output-limit*))))

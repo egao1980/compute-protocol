@@ -7,6 +7,11 @@
 
 (defvar *compute-backend* nil)
 
+(defvar *default-output-limit* (* 16 1024 1024)
+  "Bytes kept per output stream of a sandboxed command when neither the call nor
+the spec gives a limit (0.6.0). Past it the stream is cut (the child gets SIGPIPE)
+and SANDBOX-RESULT-TRUNCATED names it. NIL: no limit.")
+
 (defclass sandbox-spec ()
   ((command :initarg :command :reader sandbox-spec-command :initform nil)
    (code :initarg :code :reader sandbox-spec-code :initform nil)
@@ -22,7 +27,8 @@
    (artifacts :initarg :artifacts :reader sandbox-spec-artifacts :initform nil)
    (confinement :initarg :confinement :reader sandbox-spec-confinement :initform nil)
    (directory :initarg :directory :reader sandbox-spec-directory :initform nil)
-   (input :initarg :input :reader sandbox-spec-input :initform nil))
+   (input :initarg :input :reader sandbox-spec-input :initform nil)
+   (output-limit :initarg :output-limit :reader sandbox-spec-output-limit :initform nil))
   (:documentation
    "Command (list of strings) or CODE (string) plus RUNTIME
 (:native, :sbcl, or an image string). NETWORK is :none (default), :allow,
@@ -128,7 +134,9 @@ else signals COMPUTE-ERROR."
 
 (defun make-sandbox-spec (&key command code (runtime :native) mounts env (env-mode :merge)
                             (network :none) cpu-limit memory-limit wall-clock
-                            allow-lisp artifacts confinement directory input)
+                            allow-lisp artifacts confinement directory input output-limit)
+  "A SANDBOX-SPEC (see the class). OUTPUT-LIMIT (0.6.0): bytes kept per output
+stream, or NIL for *DEFAULT-OUTPUT-LIMIT* at run time."
   (when command
     (check-type command list))
   (when code
@@ -149,9 +157,14 @@ else signals COMPUTE-ERROR."
     (error 'compute-error
            :message (format nil "input must be a string or an octet vector, got ~s"
                             (type-of input))))
+  (unless (typep output-limit '(or null (integer 0)))
+    (error 'compute-error
+           :message (format nil "output-limit must be a non-negative integer or NIL, got ~s"
+                            output-limit)))
   (make-instance 'sandbox-spec
                  :directory directory
                  :input input
+                 :output-limit output-limit
                  :command command
                  :code code
                  :runtime runtime
@@ -184,17 +197,21 @@ else signals COMPUTE-ERROR."
   ((exit-code :initarg :exit-code :reader sandbox-result-exit-code)
    (stdout :initarg :stdout :reader sandbox-result-stdout :initform "")
    (stderr :initarg :stderr :reader sandbox-result-stderr :initform "")
-   (artifacts :initarg :artifacts :reader sandbox-result-artifacts :initform nil)))
+   (artifacts :initarg :artifacts :reader sandbox-result-artifacts :initform nil)
+   (truncated :initarg :truncated :reader sandbox-result-truncated :initform nil
+              :documentation "NIL, or a list of :OUTPUT / :ERROR-OUTPUT: the streams cut at
+the output limit (0.6.0).")))
 
 (defun sandbox-result-p (object)
   (typep object 'sandbox-result))
 
-(defun make-sandbox-result (&key exit-code (stdout "") (stderr "") artifacts)
+(defun make-sandbox-result (&key exit-code (stdout "") (stderr "") artifacts truncated)
   (make-instance 'sandbox-result
                  :exit-code exit-code
                  :stdout (or stdout "")
                  :stderr (or stderr "")
-                 :artifacts artifacts))
+                 :artifacts artifacts
+                 :truncated truncated))
 
 (defclass sandbox-session ()
   ((backend :initarg :backend :reader sandbox-session-backend)

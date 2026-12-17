@@ -27,8 +27,9 @@
     (ok (null (compute-protocol:confinement-wall-clock c)))))
 
 (deftest confinement-constants
-  (ok (equal '(:filesystem :read-system :deny-read :network-none :network-allow :network-ports
-               :network-hosts :cpu-limit :memory-limit :file-size-limit :process-limit)
+  (ok (equal '(:filesystem :read-system :deny-read :network-none :network-allow
+               :network-ports :network-hosts :cpu-limit :memory-limit
+               :file-size-limit :process-limit :terminal)
              compute-protocol:+confinement-features+))
   (ok (member "PATH" compute-protocol:+default-env-allow+ :test #'string=))
   (ok (member "LC_*" compute-protocol:+default-env-allow+ :test #'string=))
