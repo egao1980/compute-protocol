@@ -1,10 +1,10 @@
 (defsystem "compute-protocol"
-  :version "0.5.0"
+  :version "0.6.0"
   :description "CLOS sandboxed compute protocol for cl-stack (run-sandboxed, native trusted backend, R4d confinement of one command)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "process-protocol" "0.4.1")
-               (:version "process-backend-uiop" "0.3.5")
+  :depends-on ((:version "process-protocol" "0.10.0")
+               (:version "process-backend-uiop" "0.4.0")
                (:feature :sbcl "sb-posix")
                "uiop")
   :properties (:cl-repo
@@ -52,7 +52,7 @@
   :depends-on ("compute-protocol"
                "compute-protocol/capability"
                (:feature :sbcl "compute-protocol/confinement-suite")
-               (:version "process-backend-uiop" "0.3.1")
+               (:version "process-backend-uiop" "0.4.0")
                "rove")
   :pathname "tests"
   :serial t
@@ -66,6 +66,7 @@
                (:file "confinement-support")
                (:file "confinement-test")   ; R4d-0: the value, requirements, checks, model
                (:file "launch-test")        ; R4d-0: confine-command, release, run-confined
+               (:file "review-test")
                (:file "suite-test" :if-feature (:and :sbcl (:not :win32))))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)

@@ -155,6 +155,12 @@
            #:confine-command
            #:release-confined-launch
            #:with-confined-launch
-           #:run-confined))
+           #:run-confined
+           #:confinement-terminal
+           #:terminal-device-name-p
+           #:*default-wall-clock*
+           #:*default-output-limit*
+           #:sandbox-result-truncated
+           #:sandbox-spec-output-limit))
 
 (in-package #:compute-protocol)

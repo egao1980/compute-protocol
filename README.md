@@ -34,6 +34,7 @@ There is **no in-process CL sandbox**. Untrusted Lisp runs in a container image 
 **0.5.0:** the native backend runs every command through `process-protocol:run`: the bound `*process-backend*`, else a `process-backend-uiop` backend.
 - The child leads its own process group (a job object on Windows) where the backend supports it, so a wall-clock timeout kills the whole tree; grandchildren do not outlive the run (#12).
 - stdout / stderr are read while the child runs: 1 MiB of output under a timeout no longer stalls.
+- Output is capped: `:output-limit` on the spec or `run-confined` (default `*default-output-limit*`, 16 MiB per stream). At the cap the pipe closes and `sandbox-result-truncated` lists the cut streams (compute-protocol#15).
 - `:env` is added to the inherited environment (`:env-mode :merge`, the default). `:env-mode :replace` gives the child `:env` only. A `NIL` value unsets. Confining backends build the environment from the confinement's `:env-mode`.
 - `make-private-tmp` / `delete-private-tmp` are exported for confining backends (#11).
 - Model backend: a dangling symlink is decided on its target (SBCL; other Lisps keep the missing tail as written), and paths compare ignoring case on a case-insensitive volume (#3).
@@ -42,6 +43,10 @@ There is **no in-process CL sandbox**. Untrusted Lisp runs in a container image 
 ## Confinement (0.3.0, R4d)
 
 A `confinement` says what one command may touch: `:writable` directories (the area), `:readable` paths, `:read :all` (minus `:deny-read`, default the credential dirs in `+default-deny-read+`) or `:read :system`, `:network :none` (default) / `:allow` / a policy, an environment scrub (`:env-mode :scrub`, `+default-env-allow+`), a private `TMPDIR`, limits. A `confining-backend` (`compute-backend-seatbelt`, `compute-backend-landlock`) reports `confinement-features` and turns it into a launch: `confine-command` → `confined-launch` (argv + complete env + directory) that any launcher runs — `run-confined`, the supervisor's `compute-executor`, a pty. Unsupported features fail closed (`confinement-unsupported`). `model-confinement-backend` is the reference model (`confinement-decide`), **not a sandbox**. Every backend runs `compute-protocol/confinement-suite` (`run-confinement-suite`). Brief: [cl-stack confinement.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/confinement.md).
+
+- `run-confined` has a default wall clock, `*default-wall-clock*` (1 h), when neither the call nor the confinement sets one (#15).
+- Terminals are closed by default: no `/dev/tty`, no pty slave. A launcher that gives the child its own pty passes the slave as `:terminal` (`/dev/ttysN`, `/dev/pts/N`); backends that can do this list the `:terminal` feature (#16).
+- `run-sandboxed` on a confining backend runs in the spec's `:directory` with its `:input`, and refuses spec fields the confinement does not carry (`:cpu-limit` / `:memory-limit` above the confinement's, `:mounts`, a different `:network`) with `compute-error` (#16)..
 
 Offline demo (policy object + native `sandbox-denied`; no packet filter):
 
