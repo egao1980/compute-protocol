@@ -98,7 +98,10 @@ supervisor), never a backend feature.")
    (terminal :initarg :terminal :reader confinement-terminal :initform nil
              :documentation "NIL, or the device path (a string under /dev/) of the terminal the
 launcher made for this command, e.g. a pty slave. Only that terminal and /dev/tty
-are open to the command; without it no terminal is (0.6.0)."))
+are open to the command; without it no terminal is (0.6.0). /dev/tty names the
+controlling terminal, so the launcher must start the command in a new session
+with TERMINAL as its controlling terminal (what pty spawners do); otherwise
+/dev/tty would be the host's terminal."))
   (:documentation "What one command may touch. Immutable; build with MAKE-CONFINEMENT."))
 
 (defun confinement-p (object)
