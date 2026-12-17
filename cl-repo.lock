@@ -47,11 +47,12 @@
  (:system "policy-protocol" :version "0.6.0" :index-digest
   "sha256:5eea3942ac5be28285d7688541924c3e7460a1d208aca2be520b9e8b6c1e8d1b"
   :registry "https://ghcr.io")
- (:system "process-backend-uiop" :version "0.3.14" :index-digest
-  "sha256:ab99b04841ef0f1d5484cc23e1df3b5445504495a2e7178fc5d47872c7580e17"
-  :registry "https://ghcr.io")
- (:system "process-protocol" :version "0.9.0" :index-digest
-  "sha256:6414fd033c72106e6b55a9bbed53c17856a39b22d30fa1f46b3d46d0b98aca3e"
+ (:system "process-backend-uiop" :version "0.4.0" :index-digest
+  "sha256:f8b287648ded97b9abd77f3ac85c771d3b70ab761ee3b76150169dd33be83077"
+  :registry "https://ghcr.io" :source-digest
+  "sha256:12ddcbb2a51272f059a6266d95c4716bece998aaa25a6fb31e420dc31b81a288")
+ (:system "process-protocol" :version "0.10.1" :index-digest
+  "sha256:f6d5e73815965b96417282bbee40fec688171cf6134aa94d686dddb9c69cbb00"
   :registry "https://ghcr.io")
  (:system "rove" :version "0.13.3" :index-digest
   "sha256:0091f1a087230a6e0b7f916c4a6305b4d601ed5ac44029f2b92a3eaed7a5b51e"
@@ -74,4 +75,4 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("compute-protocol.asd"
-   "sha256:0e7e39f7967628348991a43fe981f7e717f0b34bcb1b2257d9ebcf6cd49f3b98")))
+   "sha256:a92677226ad64c5ef4a773bec5509ca143ee5c76d7ea8a100a2956a74d6dd0c8")))

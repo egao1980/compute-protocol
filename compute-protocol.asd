@@ -3,7 +3,7 @@
   :description "CLOS sandboxed compute protocol for cl-stack (run-sandboxed, native trusted backend, R4d confinement of one command)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "process-protocol" "0.10.0")
+  :depends-on ((:version "process-protocol" "0.10.1")
                (:version "process-backend-uiop" "0.4.0")
                (:feature :sbcl "sb-posix")
                "uiop")
