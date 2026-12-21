@@ -417,7 +417,7 @@ a loop), else NIL. (SBCL's TRUENAME gives such a link back unresolved.)"
 
 (defun %win-root (ns)
   "NS (separators \\) split into its root (ending in \\: X:\\, \\\\server\\share\\,
-\\\\?\\X:\\ â¦) and the rest; a path without a root is taken against the current
+\\\\?\\X:\\ ...) and the rest; a path without a root is taken against the current
 directory."
   (flet ((after (start count)
            ;; the index just past the COUNT-th \ at or after START
@@ -428,7 +428,7 @@ directory."
                  (setf i (1+ j)))))))
     (let ((n (length ns)))
       (cond ((and (>= n 4) (member (subseq ns 0 4) '("\\\\?\\" "\\\\.\\") :test #'string=))
-             ;; device path: \\?\X:\â¦, \\?\UNC\server\share\â¦
+             ;; device path: \\?\X:\..., \\?\UNC\server\share\...
              (let* ((unc (and (>= n 8) (string-equal "UNC\\" ns :start2 4 :end2 8)))
                     (end (after 4 (if unc 3 1))))
                (values (%win-dir (subseq ns 0 end)) (subseq ns end))))
@@ -485,7 +485,7 @@ directory."
   "PATH (absolute) with every symlink of its longest existing prefix resolved, . and ..
 collapsed after resolution, the rest appended as written. A dangling symlink in the
 path is followed to its target (SBCL, Unix; at most *MAX-LINK-HOPS*). An existing directory comes
-back in directory form. (/tmp/x on macOS â /private/tmp/x.) Windows: . and .. are
+back in directory form. (/tmp/x on macOS -> /private/tmp/x.) Windows: . and .. are
 collapsed first, as Win32 does, and \\ and / both separate; no .. is left in the
 result."
   (let ((ns (etypecase path
