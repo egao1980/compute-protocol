@@ -215,6 +215,58 @@
       (skip "macOS /tmp → /private/tmp")
       (ok (equal "/private/tmp/" (%ns (compute-protocol:physical-path "/tmp/"))))))
 
+;;; Windows (#20): a path that does not exist must come back with no .. left in
+;;; it, whatever the separators, or the containment check sees area\..\outside
+;;; as inside area\. Windows collapses .. lexically (Win32 path normalization),
+;;; then the longest existing prefix is taken by truename.
+
+(defun %no-up-p (pathname)
+  (notany (lambda (c) (member c '(:up :back))) (pathname-directory pathname)))
+
+(deftest-parametrize physical-path-windows-dotdot
+    ((rel expected)
+     :ids ("backslash" "slash" "mixed" "two-missing-levels" "three-levels"
+           "existing-dir" "back-to-area" "dot" "above-drive-root")
+     ("area\\..\\outside\\x" "outside\\x")
+     ("area/../outside/x" "outside\\x")
+     ("area\\new/..\\../outside/x" "outside\\x")
+     ("area\\new\\..\\..\\outside\\x" "outside\\x")
+     ("area\\a\\b\\..\\..\\..\\outside\\new\\x" "outside\\new\\x")
+     ("area\\..\\outside" "outside\\")
+     ("area\\new\\.." "area\\")
+     ("area\\.\\new\\.\\x" "area\\new\\x")
+     (:drive-root "outside\\x"))
+  (if (not (uiop:os-windows-p))
+      (skip "Windows paths")
+      (with-temp-tree (root "area/" "outside/")
+        (let* ((r (%ns root))
+               (target (if (eq rel :drive-root)
+                           ;; more .. than the path is deep: they stop at the drive root
+                           (format nil "~a~{~a~}~a~a" r
+                                   (make-list (+ 2 (count #\\ r)) :initial-element "..\\")
+                                   (subseq r 3) "outside\\x")
+                           (concatenate 'string r rel)))
+               (p (compute-protocol:physical-path target)))
+          (ok (string-equal (concatenate 'string r expected) (%ns p)) target)
+          (ok (%no-up-p p) "no :up or :back left")))))
+
+(deftest physical-path-windows-built-pathname
+  (if (not (uiop:os-windows-p))
+      (skip "Windows paths")
+      (with-temp-tree (root "area/" "outside/")
+        ;; built directly, so no namestring parse can hide the :up
+        (let* ((up (make-pathname :name "x" :type nil
+                                  :directory (append (pathname-directory root)
+                                                     '("area" :up "outside"))
+                                  :defaults root))
+               (p (compute-protocol:physical-path up))
+               (c (compute-protocol:make-confinement :writable (list (sub root "area/")))))
+          (ok (%no-up-p p) "no :up left")
+          (ok (string-equal (%ns (sub root "outside/x")) (%ns p)))
+          (ok (eq :deny (compute-protocol:confinement-decide c :write up)))
+          (ok (eq :allow (compute-protocol:confinement-decide
+                          c :write (concatenate 'string (%ns root) "outside\\..\\area\\new"))))))))
+
 (deftest resolve-confinement-physical
   (if (not (unix-p))
       (skip "symlinks via ln -s (Unix)")
@@ -294,6 +346,8 @@ plus area/link → outside/ (when ln -s works)."
 (deftest-parametrize confinement-decide-paths
     ((operation rel read expected)
      :ids ("write-area" "write-area-new-tail" "write-outside" "write-readable" "write-dotdot"
+           "write-dotdot-backslash" "write-dotdot-mixed" "write-dotdot-two-missing"
+           "write-dotdot-back-in" "write-dotdot-via-outside"
            "write-symlink" "write-denied-inside-area" "read-outside-all" "read-outside-system"
            "read-readable-system" "read-area-system" "read-secret-all" "read-secret-in-area"
            "read-symlink-system" "read-unlisted-sibling-system")
@@ -302,6 +356,11 @@ plus area/link → outside/ (when ln -s works)."
      (:write "outside/victim" :all :deny)
      (:write "ro/r" :all :deny)
      (:write "area/../outside/x" :all :deny)
+     (:write "area\\..\\outside\\x" :all :deny)
+     (:write "area\\new/..\\../outside/x" :all :deny)
+     (:write "area/new/deeper/../../../outside/x" :all :deny)
+     (:write "area/new/../../area/x" :all :allow)
+     (:write "outside/../area/new" :all :allow)
      (:write "area/link/x" :all :deny)
      (:write "area/secret-in-area/x" :all :deny)
      (:read "outside/victim" :all :allow)

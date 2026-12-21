@@ -406,17 +406,93 @@ a loop), else NIL. (SBCL's TRUENAME gives such a link back unresolved.)"
           (uiop:ensure-directory-pathname p)
           p))))
 
+;;; Windows: Win32 path normalization takes . and .. lexically before the file
+;;; system sees the path, so they are collapsed first (never above the root);
+;;; then the longest existing prefix is replaced by its truename and the rest is
+;;; appended as written. Both \ and / separate components. No :UP or :BACK
+;;; survives, whatever the path's spelling or the Lisp's namestring parser (#20).
+
+(defun %win-slashes (ns)
+  (substitute #\\ #\/ ns))
+
+(defun %win-root (ns)
+  "NS (separators \\) split into its root (ending in \\: X:\\, \\\\server\\share\\,
+\\\\?\\X:\\ ...) and the rest; a path without a root is taken against the current
+directory."
+  (flet ((after (start count)
+           ;; the index just past the COUNT-th \ at or after START
+           (let ((i start))
+             (dotimes (k count i)
+               (let ((j (position #\\ ns :start i)))
+                 (unless j (return (length ns)))
+                 (setf i (1+ j)))))))
+    (let ((n (length ns)))
+      (cond ((and (>= n 4) (member (subseq ns 0 4) '("\\\\?\\" "\\\\.\\") :test #'string=))
+             ;; device path: \\?\X:\..., \\?\UNC\server\share\...
+             (let* ((unc (and (>= n 8) (string-equal "UNC\\" ns :start2 4 :end2 8)))
+                    (end (after 4 (if unc 3 1))))
+               (values (%win-dir (subseq ns 0 end)) (subseq ns end))))
+            ((and (>= n 2) (string= "\\\\" ns :end2 2))
+             (let ((end (after 2 2)))
+               (values (%win-dir (subseq ns 0 end)) (subseq ns end))))
+            ((and (>= n 3) (alpha-char-p (char ns 0)) (char= #\: (char ns 1)) (char= #\\ (char ns 2)))
+             (values (subseq ns 0 3) (subseq ns 3)))
+            ((and (>= n 2) (alpha-char-p (char ns 0)) (char= #\: (char ns 1)))
+             ;; drive-relative X:foo: against the current directory when it is on X:
+             (let ((cwd (%win-slashes (%ns (uiop:getcwd)))))
+               (if (char-equal (char cwd 0) (char ns 0))
+                   (%win-root (concatenate 'string cwd (subseq ns 2)))
+                   (values (concatenate 'string (subseq ns 0 2) "\\") (subseq ns 2)))))
+            ((and (plusp n) (char= #\\ (char ns 0)))
+             ;; \foo: the root of the current directory's drive
+             (multiple-value-bind (root rest) (%win-root (%win-slashes (%ns (uiop:getcwd))))
+               (declare (ignore rest))
+               (values root (subseq ns 1))))
+            (t (%win-root (concatenate 'string (%win-slashes (%ns (uiop:getcwd))) ns)))))))
+
+(defun %win-dir (ns)
+  (if (%dir-ns-p ns) ns (concatenate 'string ns "\\")))
+
+(defun %physical-windows (ns)
+  (let ((ns (%win-slashes ns)))
+    (multiple-value-bind (root rest) (%win-root ns)
+      (let* ((parts (uiop:split-string rest :separator "\\"))
+             (last-part (car (last parts)))
+             (dir-p (member last-part '("" "." "..") :test #'string=))
+             (names '()))
+        (dolist (part parts)
+          (cond ((or (string= part "") (string= part ".")))
+                ((string= part "..") (pop names))
+                (t (push part names))))
+        (setf names (nreverse names))
+        (let ((acc (%win-slashes (or (%existing-physical root) root))))
+          ;; the longest existing prefix, by truename
+          (loop while (and names (%dir-ns-p acc))
+                do (let ((next (%existing-physical (concatenate 'string acc (first names)))))
+                     (if next
+                         (setf acc (%win-slashes next)
+                               names (rest names))
+                         (return))))
+          (let* ((out (cond ((null names) acc)
+                            (t (format nil "~a~a~{~a~^\\~}"
+                                       acc (if (%dir-ns-p acc) "" "\\") names))))
+                 (p (uiop:parse-native-namestring out)))
+            (if (or (and names dir-p) (and (null names) (%dir-ns-p acc)))
+                (uiop:ensure-directory-pathname p)
+                p)))))))
+
 (defun physical-path (path)
   "PATH (absolute) with every symlink of its longest existing prefix resolved, . and ..
 collapsed after resolution, the rest appended as written. A dangling symlink in the
 path is followed to its target (SBCL, Unix; at most *MAX-LINK-HOPS*). An existing directory comes
-back in directory form. (/tmp/x on macOS → /private/tmp/x.)"
+back in directory form. (/tmp/x on macOS -> /private/tmp/x.) Windows: . and .. are
+collapsed first, as Win32 does, and \\ and / both separate; no .. is left in the
+result."
   (let ((ns (etypecase path
               (pathname (%ns path))
               (string path))))
     (if (uiop:os-windows-p)
-        (let ((p (uiop:parse-native-namestring ns)))
-          (or (ignore-errors (truename p)) p))
+        (%physical-windows ns)
         (%physical-unix ns))))
 
 (defun %physical-directory (path)
