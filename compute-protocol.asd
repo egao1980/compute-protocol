@@ -53,7 +53,8 @@
                "compute-protocol/capability"
                (:feature :sbcl "compute-protocol/confinement-suite")
                (:version "process-backend-uiop" "0.4.0")
-               "rove")
+               (:version "rove" "0.15.1")
+               (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
