@@ -1,5 +1,5 @@
 (defsystem "compute-protocol"
-  :version "0.6.1"
+  :version "0.7.0"
   :description "CLOS sandboxed compute protocol for cl-stack (run-sandboxed, native trusted backend, R4d confinement of one command)"
   :author "Nikolai Matiushev"
   :license "MIT"

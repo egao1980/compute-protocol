@@ -170,3 +170,36 @@
      (42))
   (ok (signals (compute-protocol:make-confinement :terminal value)
                'compute-protocol:invalid-confinement)))
+
+;;; agent-tools#26: the launcher learns the terminal's name after the confinement was made
+(deftest confine-command-terminal
+  (with-temp-tree (root "area/")
+    (let* ((backend (compute-protocol:make-model-confinement-backend))
+           (c (%area-confinement root :env '(("A" . "b")) :wall-clock 7)))
+      (flet ((launched (confinement &rest keys)
+               (let ((launch (apply #'compute-protocol:confine-command backend confinement '("true") keys)))
+                 (compute-protocol:release-confined-launch launch)
+                 (compute-protocol:confined-launch-confinement launch))))
+        (let ((with (launched c :terminal "/dev/ttys042"))
+              (without (launched c)))
+          (ok (equal "/dev/ttys042" (compute-protocol:confinement-terminal with)))
+          (ok (null (compute-protocol:confinement-terminal without)))
+          (ok (null (compute-protocol:confinement-terminal c)) "the caller's value is unchanged")
+          (flet ((rest-of (confinement)
+                   (let ((summary (copy-list (compute-protocol:confinement-summary confinement))))
+                     (remf summary :terminal)
+                     summary)))
+            (ok (equal (rest-of with) (rest-of without)) "nothing else changes")))
+        (ok (equal "/dev/ttys043"
+                   (compute-protocol:confinement-terminal
+                    (launched (%area-confinement root :terminal "/dev/ttys042")
+                              :terminal "/dev/ttys043")))))
+      (ok (signals (compute-protocol:confine-command backend c '("true") :terminal "/dev/disk0")
+                   'compute-protocol:invalid-confinement)
+          "only a terminal device")
+      (ok (signals (compute-protocol:confine-command
+                    (compute-protocol:make-model-confinement-backend
+                     :features (remove :terminal compute-protocol:+confinement-features+))
+                    c '("true") :terminal "/dev/ttys042")
+                   'compute-protocol:confinement-unsupported)
+          "a backend that cannot allow one terminal refuses"))))
