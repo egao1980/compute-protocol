@@ -498,12 +498,35 @@ result."
 (defun %physical-directory (path)
   (uiop:ensure-directory-pathname (physical-path path)))
 
+(defun %copy-confinement (c &key (writable (confinement-writable c))
+                              (readable (confinement-readable c))
+                              (deny-read (confinement-deny-read c))
+                              (terminal (confinement-terminal c)))
+  "A new CONFINEMENT like C, with the fields given (checked by MAKE-CONFINEMENT)."
+  (make-confinement
+   :writable writable
+   :readable readable
+   :read (confinement-read c)
+   :deny-read deny-read
+   :network (confinement-network c)
+   :env-mode (confinement-env-mode c)
+   :env-allow (confinement-env-allow c)
+   :env (confinement-env c)
+   :tmp (confinement-tmp c)
+   :cpu-limit (confinement-cpu-limit c)
+   :memory-limit (confinement-memory-limit c)
+   :file-size-limit (confinement-file-size-limit c)
+   :process-limit (confinement-process-limit c)
+   :wall-clock (confinement-wall-clock c)
+   :terminal terminal))
+
 (defun resolve-confinement (confinement)
   "A new CONFINEMENT with WRITABLE, READABLE and DENY-READ physical (PHYSICAL-PATH).
 A WRITABLE entry that is not an existing directory → INVALID-CONFINEMENT :WRITABLE.
 Other fields are copied. Resolving twice changes nothing."
   (let ((c confinement))
-    (make-confinement
+    (%copy-confinement
+     c
      :writable (mapcar (lambda (w)
                          (let ((p (physical-path w)))
                            (unless (uiop:directory-exists-p p)
@@ -511,18 +534,7 @@ Other fields are copied. Resolving twice changes nothing."
                            (uiop:ensure-directory-pathname p)))
                        (confinement-writable c))
      :readable (mapcar #'physical-path (confinement-readable c))
-     :read (confinement-read c)
-     :deny-read (mapcar #'physical-path (confinement-deny-read c))
-     :network (confinement-network c)
-     :env-mode (confinement-env-mode c)
-     :env-allow (confinement-env-allow c)
-     :env (confinement-env c)
-     :tmp (confinement-tmp c)
-     :cpu-limit (confinement-cpu-limit c)
-     :memory-limit (confinement-memory-limit c)
-     :file-size-limit (confinement-file-size-limit c)
-     :process-limit (confinement-process-limit c)
-     :wall-clock (confinement-wall-clock c) :terminal (confinement-terminal c))))
+     :deny-read (mapcar #'physical-path (confinement-deny-read c)))))
 
 (defun %lisp-directories ()
   "The running Lisp's runtime, core and home directories (pathnames)."
@@ -836,16 +848,19 @@ directory whose name lacks the stack-compute- prefix → ERROR, nothing deleted.
         (uiop:delete-directory-tree dir :validate #'%private-tmp-p :if-does-not-exist :ignore)
         t))))
 
-(defun confine-command (backend confinement argv &key directory env)
+(defun confine-command (backend confinement argv &key directory env terminal)
   "CHECK-CONFINEMENT, RESOLVE-CONFINEMENT, make the private temp directory (TMP
 :PRIVATE: stack-compute-<16 lowercase hex>/ under the system temp directory,
 physical), pick DIRECTORY (default: the
 first WRITABLE, else the temp directory, else the current directory; it must be
 readable under the confinement, else INVALID-CONFINEMENT :DIRECTORY), build the
 environment (CONFINEMENT-ENVIRONMENT with ENV as EXTRA and the temp directory), call
-BACKEND-CONFINE-ARGV and add its extra env. → a CONFINED-LAUNCH. A refusal happens
-before anything is created on disk."
-  (let* ((resolved (resolve-confinement (check-confinement backend confinement)))
+BACKEND-CONFINE-ARGV and add its extra env. TERMINAL: the terminal device the
+launcher made for this command, in place of CONFINEMENT's (same rules as that slot).
+→ a CONFINED-LAUNCH. A refusal happens before anything is created on disk."
+  (let* ((resolved (resolve-confinement (check-confinement backend (if terminal
+                                                                       (%copy-confinement confinement :terminal terminal)
+                                                                       confinement))))
          (start (%start-directory resolved directory))
          ;; Every refusal is above this line: from here on things exist on disk.
          (tmp (when (eq (confinement-tmp resolved) :private) (make-private-tmp)))
